@@ -533,7 +533,7 @@ Item {
                         Layout.preferredWidth: 96
                     }
                     Stepper {
-                        valueText: cam.audioNoiseLevel < 0 ? "—" : (cam.audioNoiseLevel + " / 10")
+                        valueText: cam.audioNoiseLevel < 1 ? "—" : ["low", "medium", "high"][cam.audioNoiseLevel - 1]
                         onDecrement: cam.setAudioNoiseLevel(cam.audioNoiseLevel - 1)
                         onIncrement: cam.setAudioNoiseLevel(cam.audioNoiseLevel + 1)
                     }

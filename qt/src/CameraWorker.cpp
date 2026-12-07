@@ -61,6 +61,23 @@ constexpr int kTxGainMax = 127;
 // so -1 is a legitimate value and cannot double as "unknown".
 constexpr int kTxGainUnknown = -1000;
 
+// Camera noise-reduction strength. HARDWARE FINDING (Tiny 3): the setter takes
+// a STEP, 1 = low, 2 = medium, 3 = high, while the getter reports a different
+// scale for the same setting: 3, 5 and 10. The SDK's "[1-10]" is the getter's
+// scale. Writing a reported value back (5 or 10) — or anything above 3 — is
+// answered rc=0 and does nothing for "on", and a 4 actually switched noise
+// reduction OFF. So the UI works in steps and the worker translates readbacks.
+constexpr int kNrStepMin = 1;
+constexpr int kNrStepMax = 3;
+int nrStepFromReport(int reported) {
+    switch (reported) {
+    case 3:  return 1;
+    case 5:  return 2;
+    case 10: return 3;
+    default: return -1;   // never seen; shown as unknown rather than guessed
+    }
+}
+
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // RunState enum mirrored by CameraController: 0=Unknown, 1=Awake, 2=Asleep.
@@ -1352,10 +1369,16 @@ void CameraWorker::cmdReadAudio() {
     bool agcOn = false;
     const bool agcOk = (ObsbotTws::getAudioAgc(m_dev.get(), agcOn) == RM_RET_OK);
     const int v = vol < 0 ? -1 : (vol > 100 ? 100 : static_cast<int>(vol));
+    const int nrStep = nrOk ? nrStepFromReport(nrLevel) : -1;
+    if (nrOk && nrStep < 0 && nrLevel != m_lastUnknownNrLevel) {
+        m_lastUnknownNrLevel = nrLevel;
+        emit logLine("warn", QStringLiteral("audio: noise-reduction strength reported as %1, "
+                                            "not one of the known 3/5/10 — shown as unknown").arg(nrLevel));
+    }
     emit audioState(true, v,
                     muteOk ? (muted ? 1 : 0) : -1,
                     nrOk ? (nrOn ? 1 : 0) : -1,
-                    nrOk ? nrLevel : -1,
+                    nrStep,
                     agcOk ? (agcOn ? 1 : 0) : -1);
 }
 
@@ -1387,7 +1410,10 @@ void CameraWorker::cmdSetAudioMute(bool muted) {
 void CameraWorker::cmdSetAudioNoiseReduce(bool on, int level) {
     const QString a = QStringLiteral("audio noise reduction");
     if (!requireDevice(a)) return;
-    const int lv = level < 1 ? 1 : (level > 10 ? 10 : level);   // documented range [1-10]
+    // A STEP (1 low, 2 medium, 3 high), not the 3/5/10 the getter reports — see
+    // kNrStepMin. Out-of-range steps are not "clamped by the camera": 4 turned
+    // noise reduction off on a Tiny 3, so never send one.
+    const int lv = level < kNrStepMin ? kNrStepMin : (level > kNrStepMax ? kNrStepMax : level);
     emit logLine("cmd", QStringLiteral("→ noise reduction %1 (level %2)").arg(on ? "on" : "off").arg(lv));
     const int rc = ObsbotTws::setAudioNoiseReduce(m_dev.get(), on, lv);
     const bool ok = (rc == RM_RET_OK);

@@ -129,7 +129,7 @@ public slots:
     void cmdReadAudio();
     void cmdSetAudioVolume(int volume);              // [0-100]
     void cmdSetAudioMute(bool muted);
-    void cmdSetAudioNoiseReduce(bool on, int level); // level [1-10]
+    void cmdSetAudioNoiseReduce(bool on, int level); // level: step 1–3 (low/medium/high)
     void cmdSetAudioAgc(bool on);
     void cmdSetAudioMode(int mode);                  // Device::AudioModeType 0..5
     // HARDWARE FINDING: while the camera's own source arbitration is on
@@ -249,7 +249,8 @@ signals:
     // Built-in-audio readback from cmdReadAudio. supported=false means this
     // build/firmware does not answer the camera-audio API and every other field
     // is meaningless — the UI must say "unavailable", not show 0. volume is
-    // 0–100, noiseLevel 1–10; muted/noiseReduce/agc are 0/1, and every field is
+    // 0–100, noiseLevel a step 1–3 (translated from the camera's 3/5/10);
+    // muted/noiseReduce/agc are 0/1, and every field is
     // -1 when unknown.
     void audioState(bool supported, int volume, int muted, int noiseReduce, int noiseLevel, int agc);
 
@@ -318,6 +319,7 @@ private:
     QTimer *m_twsInfoTimer = nullptr;
     // Short-lived poll that runs only while a mic-button assignment is settling.
     QTimer *m_keyConfirmTimer = nullptr;
+    int m_lastUnknownNrLevel = -1;   // log an unmapped NR strength once, not per read
     int m_keyConfirmTarget = -1;
     int m_keyConfirmTicksLeft = 0;
     // Runtime capability: the connected camera answered cameraGetTWSInfoR.

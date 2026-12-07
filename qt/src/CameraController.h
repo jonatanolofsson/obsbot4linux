@@ -169,7 +169,7 @@ class CameraController : public QObject {
     // ----- the camera's own microphone (the Tiny 3's mic array) -----
     // Every value is -1 while unknown — including when the camera does not
     // answer the camera-audio API — so the UI can show "—" instead of an
-    // invented 0/off. audioVolume is 0–100, audioNoiseLevel 1–10, and
+    // invented 0/off. audioVolume is 0–100, audioNoiseLevel 1–3 (low/medium/high), and
     // audioMuted / audioNoiseReduce / audioAgc / audioAuto are 0/1.
     Q_PROPERTY(int audioVolume MEMBER m_audioVolume NOTIFY audioChanged)
     Q_PROPERTY(int audioMuted MEMBER m_audioMuted NOTIFY audioChanged)
@@ -375,7 +375,7 @@ public slots:
     void setAudioVolume(int volume);      // 0–100
     void setAudioMute(bool muted);
     void setAudioNoiseReduce(bool on);    // keeps the current level
-    void setAudioNoiseLevel(int level);   // 1–10, keeps the current on/off state
+    void setAudioNoiseLevel(int level);   // 1–3, keeps the current on/off state
     void setAudioAgc(bool on);
     void setAudioMode(int mode);          // pickup pattern, Device::AudioModeType
     // Pinning a source IMPLIES turning the camera's own arbitration off: with it
@@ -580,7 +580,7 @@ private:
     int m_audioVolume = -1;       // 0–100
     int m_audioMuted = -1;        // 0/1
     int m_audioNoiseReduce = -1;  // 0/1
-    int m_audioNoiseLevel = -1;   // 1–10
+    int m_audioNoiseLevel = -1;   // step 1–3
     int m_audioAgc = -1;          // 0/1
     int m_audioAuto = -1;         // AudioSelectAttr::is_auto (0/1)
     // From the status push's tiny.audio_mode — the ONLY readback either of these

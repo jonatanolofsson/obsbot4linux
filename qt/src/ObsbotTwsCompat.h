@@ -47,7 +47,7 @@
 //       _ZN6Device25cameraGetAudioSourceMuteRERb
 //   Device::cameraSetAudioSourceMuteR(bool)
 //       _ZN6Device25cameraSetAudioSourceMuteREb
-//   Device::cameraGetAudioNoiseReduceR(bool&, int&)    level [1-10]
+//   Device::cameraGetAudioNoiseReduceR(bool&, int&)    level 3/5/10 (set: 1/2/3)
 //       _ZN6Device26cameraGetAudioNoiseReduceRERbRi
 //   Device::cameraSetAudioNoiseReduceR(bool, int)
 //       _ZN6Device26cameraSetAudioNoiseReduceREbi
@@ -209,8 +209,10 @@ int32_t obsbot_cameraSetAudioSourceMuteR(Device *self, bool muted)
     __asm__("_ZN6Device25cameraSetAudioSourceMuteREb") __attribute__((weak));
 
 /// Device::cameraGetAudioNoiseReduceR / cameraSetAudioNoiseReduceR — noise
-/// suppression on/off plus its strength, range [1-10] (the range the public
-/// header documents for DevAudioInputSourceNoiseReduce::level).
+/// suppression on/off plus its strength. The public header documents [1-10]
+/// for DevAudioInputSourceNoiseReduce::level, but on a Tiny 3 that is only the
+/// GETTER's scale (it reports 3 / 5 / 10): the SETTER takes a step 1 / 2 / 3
+/// for low / medium / high. See kNrStepMin in CameraWorker.cpp.
 int32_t obsbot_cameraGetAudioNoiseReduceR(Device *self, bool *enabled, int *level)
     __asm__("_ZN6Device26cameraGetAudioNoiseReduceRERbRi") __attribute__((weak));
 int32_t obsbot_cameraSetAudioNoiseReduceR(Device *self, bool enabled, int level)

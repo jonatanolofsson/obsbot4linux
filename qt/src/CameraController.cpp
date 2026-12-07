@@ -46,8 +46,9 @@ constexpr int kMicPairWaitMaxMs = 90000;   // pair: long enough to fetch the mic
 // value is dropped and the device's own value drives the selector again.
 constexpr int kAudioConfirmMs = 6000;
 // Default noise-reduction strength used when the user turns NR on before the
-// camera has ever reported a level (documented range [1-10]; 5 = middle).
-constexpr int kAudioNoiseLevelDefault = 5;
+// camera has ever reported one: a step, 1 low / 2 medium / 3 high (see
+// kNrStepMin in CameraWorker.cpp for why it is not the SDK's "[1-10]").
+constexpr int kAudioNoiseLevelDefault = 2;
 // Per-mic gain step, in the DEVICE's own units. The SDK documents no range for
 // wireless-mic gain, so the UI adjusts the value the camera reported by this much
 // per click rather than pretending to know a 0–100 scale. 1 is the smallest step
@@ -493,7 +494,7 @@ void CameraController::setAudioNoiseLevel(int level) {
     // camera says it is off, the level is written but the state is preserved.
     QMetaObject::invokeMethod(m_worker, "cmdSetAudioNoiseReduce", Qt::QueuedConnection,
                               Q_ARG(bool, m_audioNoiseReduce == 1),
-                              Q_ARG(int, level < 1 ? 1 : (level > 10 ? 10 : level)));
+                              Q_ARG(int, level < 1 ? 1 : (level > 3 ? 3 : level)));
 }
 
 void CameraController::setAudioAgc(bool on) {
