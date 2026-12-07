@@ -474,8 +474,17 @@ Item {
 
         // Gain and the processing chain, all read back from the camera.
         GlassPanel {
+            id: lvlPanel
             Layout.fillWidth: true
             implicitHeight: lvlCol.implicitHeight + 24
+            // HARDWARE FINDING (Tiny 3 + Vox SE): with the wireless mic as the
+            // input, the camera answers gain, noise-reduction and AGC writes with
+            // rc=0 and changes nothing — at any value, re-read for 3 s. They are
+            // the BUILT-IN array's processing; the camera keeps one set per
+            // input and reports the active input's. The wireless mic has its own
+            // noise suppression, on the mic cards above. Unknown source (-1)
+            // leaves the controls live rather than guessing.
+            readonly property bool wirelessActive: cam.audioSource === 3
             ColumnLayout {
                 id: lvlCol
                 anchors.fill: parent
@@ -484,16 +493,25 @@ Item {
                 enabled: cam.capAudio
                 Text { text: "Level & processing"; color: Theme.fg; font.family: Theme.mono; font.pixelSize: 13 }
                 Text {
-                    text: "These apply to whichever input is selected above. Each change is sent on its own and "
-                        + "read straight back from the camera — a command returning \"ok\" is not proof it took."
+                    text: "Gain, noise reduction and automatic gain belong to the camera's built-in mic array. "
+                        + "Each change is sent on its own and read straight back from the camera — a command "
+                        + "returning \"ok\" is not proof it took."
                     color: Theme.dimmer; font.family: Theme.sans; font.pixelSize: 12
+                    wrapMode: Text.WordWrap; Layout.fillWidth: true
+                }
+                Text {
+                    visible: lvlPanel.wirelessActive
+                    text: "The wireless mic is the input right now, and the camera ignores these for it (it "
+                        + "answers \"ok\" and changes nothing). The values shown are the camera's stored ones "
+                        + "for the wireless input. Use the noise suppression on the mic cards above instead."
+                    color: Theme.degraded; font.family: Theme.sans; font.pixelSize: 12
                     wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
                 AudioSlider {
                     Layout.fillWidth: true
                     label: "Gain"
                     boundValue: cam.audioVolume
-                    enabled: cam.connected && cam.capAudio && cam.audioVolume >= 0
+                    enabled: cam.connected && cam.capAudio && cam.audioVolume >= 0 && !lvlPanel.wirelessActive
                     onApplied: (v) => cam.setAudioVolume(v)
                 }
                 RowLayout {
@@ -510,6 +528,7 @@ Item {
                         Layout.fillWidth: true
                         text: "Noise reduction"; tone: Theme.live
                         enabled: cam.connected && cam.capAudio && cam.audioNoiseReduce >= 0
+                                 && !lvlPanel.wirelessActive
                         checked: cam.audioNoiseReduce === 1
                         onToggled: (c) => cam.setAudioNoiseReduce(c)
                     }
@@ -517,6 +536,7 @@ Item {
                         Layout.fillWidth: true
                         text: "Automatic gain"; tone: Theme.live
                         enabled: cam.connected && cam.capAudio && cam.audioAgc >= 0
+                                 && !lvlPanel.wirelessActive
                         checked: cam.audioAgc === 1
                         onToggled: (c) => cam.setAudioAgc(c)
                     }
@@ -527,6 +547,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 10
                     enabled: cam.connected && cam.capAudio && cam.audioNoiseReduce === 1
+                             && !lvlPanel.wirelessActive
                     Text {
                         text: "NR strength"
                         color: Theme.dim; font.family: Theme.mono; font.pixelSize: 12
