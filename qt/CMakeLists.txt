@@ -93,6 +93,17 @@ set_target_properties(obsbot4linux PROPERTIES
     INSTALL_RPATH "${SDK_LIB}"
 )
 
+# ---- obsbot-audio: CLI for the camera's audio path (not installed) --------
+# Small developer/measurement tool; see the header of tools/obsbot-audio.cpp.
+add_executable(obsbot-audio tools/obsbot-audio.cpp)
+target_include_directories(obsbot-audio PRIVATE ${SDK_INC} src)
+target_compile_options(obsbot-audio PRIVATE -Wall -Wextra)
+target_link_libraries(obsbot-audio PRIVATE "${SDK_LIB}/libdev.so" pthread)
+set_target_properties(obsbot-audio PROPERTIES
+    BUILD_WITH_INSTALL_RPATH FALSE
+    BUILD_RPATH "${SDK_LIB}"
+)
+
 # ---- Install rules (used to assemble the AppImage AppDir) ------------------
 include(GNUInstallDirs)
 install(TARGETS obsbot4linux
