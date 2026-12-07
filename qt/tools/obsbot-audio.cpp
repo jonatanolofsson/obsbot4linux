@@ -1,31 +1,37 @@
 // obsbot-audio — command-line control of the camera's audio path, without the GUI.
 //
-//   obsbot-audio status    source, noise reduction, AGC, volume, wireless mics
+//   obsbot-audio status    input source, the camera's processing, the mics
 //   obsbot-audio measure   save the current settings, then set up for acoustic
-//                          measurement: wireless mic pinned as the source (so
-//                          the camera cannot switch to its built-in array
-//                          mid-sweep), noise reduction and AGC off, volume
-//                          100 (see the note on volume below)
+//                          measurement (see below)
 //   obsbot-audio restore   re-apply the settings `measure` saved
+//   obsbot-audio nr on|off      the camera's noise reduction (built-in mic only)
+//   obsbot-audio agc on|off     the camera's automatic gain (built-in mic only)
+//   obsbot-audio micns on|off   the wireless mics' own noise suppression (both)
+//                          each sets one switch, then polls the readback for 3 s
 //
 // Why it exists: the Vox SE lavalier makes a usable measurement mic — clip it
-// at the listening position and sweep the speakers — but only with the
-// camera's speech processing out of the way. Noise reduction eats steady tones
-// and AGC rides the level during a sweep. Measured on a Tiny 3 next to a laptop
-// mic at ear height: within a few dB of it from 40 Hz to 12.5 kHz, and better
-// above that.
+// at the listening position and sweep the speakers — but only with speech
+// processing out of the way: noise suppression eats steady tones. `measure`
+// pins the wireless mic as the input (so the camera cannot switch to its
+// built-in array mid-sweep) and turns the mics' own noise suppression off.
+// Measured on a Tiny 3 next to a laptop mic at ear height, with the mic's
+// suppression still ON at the time: within a few dB of the laptop mic from
+// 40 Hz to 12.5 kHz, and better above that.
 //
-// It goes through the same ObsbotTws:: wrappers as the Mic page, so the
-// hardware findings in ../src/CameraWorker.cpp apply here too:
-//  * automatic source selection reverts a manual pick, so `measure` pins the
-//    source by turning it off first;
+// Hardware findings it relies on (Tiny 3 + Vox SE; see ../src/CameraWorker.cpp):
+//  * automatic source selection reverts a manual pick, so the source is pinned
+//    by turning automatic selection off first;
 //  * a sleeping camera's audio path is off, so the camera is woken first;
-//  * rc == RM_RET_OK is not proof — every change is read back and printed.
-//    Observed: setAudioVolume answers rc=0 and the volume reads back 0
-//    unchanged on a Tiny 3 + Vox SE, while the mic level is unaffected. It is
-//    still saved and restored, but do not rely on it for capture level.
+//  * rc == RM_RET_OK is not proof — every change is read back;
+//  * the camera's gain, noise reduction and AGC only process the BUILT-IN
+//    array (with the wireless mic as input they answer rc=0 and change
+//    nothing) and are stored per input — `status` shows the active input's,
+//    and `measure` leaves them alone;
+//  * camera noise-reduction strength is SET as a step 1/2/3 but REPORTED as
+//    3/5/10; this tool talks in steps (low/medium/high);
+//  * the mics' own suppression (cameraSetTWSFuncR) is one setting for both.
 //
-// The saved settings live in ~/.cache/obsbot-audio.saved (one line of ints).
+// The saved settings live in ~/.cache/obsbot-audio.saved.
 // Run it while the GUI is closed: two processes on the control channel race.
 #include <chrono>
 #include <cstdio>
@@ -36,6 +42,8 @@
 
 #include <dev/devs.hpp>
 #include "ObsbotTwsCompat.h"
+
+static void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 static const char *srcName(int s) {
     switch (s) {
@@ -48,8 +56,16 @@ static const char *srcName(int s) {
     }
 }
 
+// Camera NR strength: reported 3/5/10, set as 1/2/3.
+static int nrStep(int reported) { return reported == 3 ? 1 : reported == 5 ? 2 : reported == 10 ? 3 : -1; }
+static const char *stepName(int step) {
+    return step == 1 ? "low" : step == 2 ? "medium" : step == 3 ? "high" : "unknown";
+}
+
 struct State {
-    int isAuto = -1, source = -1, nr = -1, nrLevel = -1, agc = -1, volume = -1;
+    int isAuto = -1, source = -1;
+    int nr = -1, nrStep = -1, agc = -1, volume = -1;   // camera processing (active input)
+    int micNs = -1, micNsLevel = -1;                    // the mics' own suppression
 };
 
 static State read(Device *d) {
@@ -59,28 +75,39 @@ static State read(Device *d) {
     unsigned char src = 0;
     if (ObsbotTws::getSelectedAudioSource(d, src) == RM_RET_OK) s.source = src;
     bool nr = false; int lv = 0;
-    if (ObsbotTws::getAudioNoiseReduce(d, nr, lv) == RM_RET_OK) { s.nr = nr; s.nrLevel = lv; }
+    if (ObsbotTws::getAudioNoiseReduce(d, nr, lv) == RM_RET_OK) { s.nr = nr; s.nrStep = nrStep(lv); }
     bool agc = false;
     if (ObsbotTws::getAudioAgc(d, agc) == RM_RET_OK) s.agc = agc;
     short vol = 0;
     if (ObsbotTws::getAudioVolume(d, vol) == RM_RET_OK) s.volume = vol;
+    Device::DevTWSInfo info{};
+    if (ObsbotTws::getInfo(d, info) == RM_RET_OK) {
+        // One setting for both mics; read it from whichever slot is online
+        // (an empty slot's bytes are stale).
+        const int online = d->cameraStatus().tiny.wireless_mic.tx_state & 0x3;
+        if (online & 0x1) { s.micNs = info.mic_info.mic1_ns; s.micNsLevel = info.mic1_ns_level; }
+        else if (online & 0x2) { s.micNs = info.mic_info.mic2_ns; s.micNsLevel = info.mic2_ns_level; }
+    }
     return s;
 }
 
-static void print(const State &s) {
-    std::printf("source:          %s%s\n", s.source < 0 ? "unreported" : srcName(s.source),
+static void print(Device *d, const State &s) {
+    std::printf("input:               %s%s\n", s.source < 0 ? "unreported" : srcName(s.source),
                 s.isAuto == 1 ? " (automatic selection on)" : s.isAuto == 0 ? " (pinned)" : "");
-    std::printf("noise reduction: %s", s.nr < 0 ? "unreported\n" : s.nr ? "on" : "off\n");
-    if (s.nr == 1) std::printf(" (level %d)\n", s.nrLevel);
-    std::printf("AGC:             %s\n", s.agc < 0 ? "unreported" : s.agc ? "on" : "off");
-    std::printf("volume:          %d\n", s.volume);
-}
-
-static void printMics(Device *d) {
+    std::printf("camera processing%s:\n",
+                s.source == Device::DevAudioSourceTypeBluetooth ? " (stored; ignored for the wireless input)" : "");
+    if (s.nr < 0) std::printf("  noise reduction:   unreported\n");
+    else if (s.nr) std::printf("  noise reduction:   on, %s\n", stepName(s.nrStep));
+    else std::printf("  noise reduction:   off\n");
+    std::printf("  AGC:               %s\n", s.agc < 0 ? "unreported" : s.agc ? "on" : "off");
+    std::printf("  gain:              %d\n", s.volume);
     Device::DevTWSInfo info{};
-    if (ObsbotTws::getInfo(d, info) != RM_RET_OK) { std::printf("wireless mics:   unreported\n"); return; }
-    const auto &wm = d->cameraStatus().tiny.wireless_mic;
-    std::printf("wireless mics:   online mask %d (bit0 = mic 1, bit1 = mic 2)\n", (int)wm.tx_state);
+    if (ObsbotTws::getInfo(d, info) != RM_RET_OK) { std::printf("wireless mics:       unreported\n"); return; }
+    std::printf("wireless mics:       online mask %d (bit0 = mic 1, bit1 = mic 2)\n",
+                (int)(d->cameraStatus().tiny.wireless_mic.tx_state & 0x3));
+    if (s.micNs < 0) std::printf("  noise suppression: no mic online\n");
+    else if (s.micNs) std::printf("  noise suppression: on, %s (both mics)\n", stepName(s.micNsLevel));
+    else std::printf("  noise suppression: off (both mics)\n");
     std::printf("  mic 1: gain %d, %s, battery %d%%\n", (int)info.mic1_gain,
                 info.mic_info.mic1_mute ? "MUTED" : "live", (int)info.mic1_batt_level);
     std::printf("  mic 2: gain %d, %s, battery %d%%\n", (int)info.mic2_gain,
@@ -98,23 +125,34 @@ static int check(const char *what, int rc) {
 }
 
 static void apply(Device *d, const State &s) {
-    // With automatic selection on, a manual source pick is accepted and then
-    // reverted (hardware finding, see CameraWorker::cmdSetAudioSource): pin first.
+    if (s.micNs >= 0) {
+        const int lv = s.micNsLevel >= 1 && s.micNsLevel <= 3 ? s.micNsLevel : 2;
+        check("mic noise suppression", ObsbotTws::setMicNoiseSuppression(d, s.micNs == 1, lv));
+    }
     if (s.isAuto == 0 && s.source >= 0) {
         check("auto source off", ObsbotTws::setAudioSelect(d, false));
         check("set source", ObsbotTws::setAudioSource(d, s.source));
     } else if (s.isAuto == 1) {
         check("auto source on", ObsbotTws::setAudioSelect(d, true));
     }
-    if (s.nr >= 0) check("noise reduction", ObsbotTws::setAudioNoiseReduce(d, s.nr == 1, s.nrLevel > 0 ? s.nrLevel : 5));
-    if (s.agc >= 0) check("agc", ObsbotTws::setAudioAgc(d, s.agc == 1));
-    if (s.volume >= 0) check("volume", ObsbotTws::setAudioVolume(d, static_cast<short>(s.volume)));
+}
+
+// Readbacks can lag a write by seconds on this camera, so poll.
+template <class F> static bool poll(F done) {
+    for (int ms = 0; ms <= 3000; ms += 250) {
+        if (done()) return true;
+        sleepMs(250);
+    }
+    return false;
 }
 
 int main(int argc, char **argv) {
     const std::string cmd = argc > 1 ? argv[1] : "status";
-    if (cmd != "status" && cmd != "measure" && cmd != "restore") {
-        std::fprintf(stderr, "usage: obsbot-audio status|measure|restore\n");
+    const bool sw = (cmd == "nr" || cmd == "agc" || cmd == "micns");
+    const std::string arg = argc > 2 ? argv[2] : "";
+    if ((cmd != "status" && cmd != "measure" && cmd != "restore" && !sw) ||
+        (sw && arg != "on" && arg != "off")) {
+        std::fprintf(stderr, "usage: obsbot-audio status | measure | restore | nr|agc|micns on|off\n");
         return 2;
     }
     if (!ObsbotTws::audioLinked()) {
@@ -127,7 +165,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 60 && !dev; ++i) {
         for (const auto &d : devs.getDevList())
             if (d && !d->devSn().empty()) { dev = d; break; }
-        if (!dev) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!dev) sleepMs(100);
     }
     if (!dev) {
         std::fprintf(stderr, "no OBSBOT camera found\n");
@@ -135,43 +173,61 @@ int main(int argc, char **argv) {
         return 3;
     }
     Device *d = dev.get();
-    // Asleep, the camera's audio path is off (and it may ignore settings).
     if (d->cameraStatus().tiny.dev_status != Device::DevStatusRun) {
         std::printf("camera asleep: waking it\n");
         check("wake", d->cameraSetDevRunStatusR(Device::DevStatusRun));
-        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        sleepMs(1500);
     }
 
     int rc = 0;
-    if (cmd == "status") {
-        print(read(d));
-        printMics(d);
+    if (sw) {
+        const bool on = (arg == "on");
+        const State before = read(d);
+        int r;
+        if (cmd == "nr")
+            r = ObsbotTws::setAudioNoiseReduce(d, on, before.nrStep > 0 ? before.nrStep : 2);
+        else if (cmd == "agc")
+            r = ObsbotTws::setAudioAgc(d, on);
+        else
+            r = ObsbotTws::setMicNoiseSuppression(
+                d, on, before.micNsLevel >= 1 && before.micNsLevel <= 3 ? before.micNsLevel : 2);
+        const bool took = poll([&] {
+            const State s = read(d);
+            const int v = cmd == "nr" ? s.nr : cmd == "agc" ? s.agc : s.micNs;
+            return v == (on ? 1 : 0);
+        });
+        std::printf("%s %s: rc=%d, %s\n", cmd.c_str(), arg.c_str(), r,
+                    took ? "confirmed" : "NOT confirmed after 3 s (the camera ignored it)");
+        if (!took && cmd != "micns" && before.source == Device::DevAudioSourceTypeBluetooth)
+            std::printf("  the wireless mic is the input: the camera's own processing does not apply to it\n");
+        rc = (r == RM_RET_OK && took) ? 0 : 1;
+    } else if (cmd == "status") {
+        print(d, read(d));
     } else if (cmd == "measure") {
-        State before = read(d);
-        std::ofstream(statePath()) << before.isAuto << ' ' << before.source << ' ' << before.nr << ' '
-                                   << before.nrLevel << ' ' << before.agc << ' ' << before.volume << '\n';
+        const State before = read(d);
+        std::ofstream(statePath()) << "v2 " << before.isAuto << ' ' << before.source << ' '
+                                   << before.micNs << ' ' << before.micNsLevel << '\n';
         std::printf("saved current settings to %s\n", statePath().c_str());
         State m = before;
         m.isAuto = 0;
         m.source = Device::DevAudioSourceTypeBluetooth;
-        m.nr = 0;
-        m.agc = 0;
-        m.volume = 100;
+        if (m.micNs >= 0) m.micNs = 0;
         apply(d, m);
-        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        poll([&] { const State s = read(d); return s.source == m.source && (m.micNs < 0 || s.micNs == 0); });
         std::printf("now:\n");
-        print(read(d));
+        print(d, read(d));
     } else {
         State s;
+        std::string version;
         std::ifstream in(statePath());
-        if (!(in >> s.isAuto >> s.source >> s.nr >> s.nrLevel >> s.agc >> s.volume)) {
-            std::fprintf(stderr, "no saved settings at %s\n", statePath().c_str());
+        if (!(in >> version >> s.isAuto >> s.source >> s.micNs >> s.micNsLevel) || version != "v2") {
+            std::fprintf(stderr, "no usable saved settings at %s (run measure first)\n", statePath().c_str());
             rc = 1;
         } else {
             apply(d, s);
-            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            poll([&] { const State r = read(d); return s.micNs < 0 || r.micNs == s.micNs; });
             std::printf("restored:\n");
-            print(read(d));
+            print(d, read(d));
         }
     }
     devs.close();
