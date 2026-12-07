@@ -228,19 +228,20 @@ Item {
                         unknown: !(txCard.live && cam.capMicButton)
                         valueColor: txCard.modelData.muted ? Theme.degraded : Theme.accentSoft
                     }
-                    // Noise reduction is REPORT-ONLY, and says so on the row
-                    // itself. libdev exports a per-mic gain setter but no per-mic
-                    // noise-reduction setter, so there is nothing honest to offer
-                    // here — showing a control that cannot fire would be worse
-                    // than showing the value alone.
+                    // This mic's own noise suppression, as IT reports it. The
+                    // switch is below the cards: the SDK call sets both mics at
+                    // once, so a per-card control would promise a per-mic choice
+                    // the hardware does not offer.
                     KeyValue {
                         Layout.fillWidth: true
                         keyWidth: txCard.keyWidth
-                        key: "noise reduction"
+                        key: "noise suppression"
                         value: !(txCard.live && cam.capMicButton) || txCard.modelData.ns < 0 ? "—"
                              : (txCard.modelData.ns === 1
-                                    ? "on · level " + txCard.modelData.nsLevel + " (set on the mic)"
-                                    : "off (set on the mic)")
+                                    ? "on · " + (txCard.modelData.nsLevel >= 1 && txCard.modelData.nsLevel <= 3
+                                                     ? ["low", "medium", "high"][txCard.modelData.nsLevel - 1]
+                                                     : "level " + txCard.modelData.nsLevel)
+                                    : "off")
                         unknown: !(txCard.live && cam.capMicButton) || txCard.modelData.ns < 0
                     }
                     // Transient cue from the camera's device-event push: the mic's
@@ -333,6 +334,33 @@ Item {
             }
         }
 
+        // The mics' own noise suppression — ONE setting for both mics (the SDK
+        // call, cameraSetTWSFuncR with DevTWSFuncNS, takes no slot). Distinct
+        // from the camera's noise reduction under Audio, which only processes
+        // the built-in array. Read back per mic on the cards above.
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            visible: cam.capMicButton
+            enabled: cam.connected && cam.capMicNoiseReduce && cam.micNoiseSuppression >= 0
+            ToggleChip {
+                text: "Mic noise suppression"; tone: Theme.live
+                checked: cam.micNoiseSuppression === 1
+                onToggled: (c) => cam.setMicNoiseSuppression(c)
+            }
+            Stepper {
+                enabled: cam.micNoiseSuppression === 1
+                valueText: cam.micNoiseLevel < 1 ? "—" : ["low", "medium", "high"][cam.micNoiseLevel - 1]
+                onDecrement: cam.setMicNoiseLevel(cam.micNoiseLevel - 1)
+                onIncrement: cam.setMicNoiseLevel(cam.micNoiseLevel + 1)
+            }
+            Text {
+                text: "both mics"
+                color: Theme.dimmer; font.family: Theme.sans; font.pixelSize: 12
+            }
+            Item { Layout.fillWidth: true }
+        }
+
         // Two honest footnotes for the cards above, both stated once rather than
         // repeated per slot.
         Text {
@@ -341,10 +369,10 @@ Item {
                        ? "Mute and gain are shown but cannot be changed from here: this build could not "
                          + "reach the per-mic control calls. "
                        : "")
-                + (cam.capMicNoiseReduce
-                       ? ""
-                       : "Per-mic noise reduction is read-only — the camera exposes no call to "
-                         + "change it; use the mic's own button. ")
+                + (cam.capMicButton && !cam.capMicNoiseReduce
+                       ? "Mic noise suppression is shown but cannot be changed from here: this build "
+                         + "could not reach the call that switches it. "
+                       : "")
                 + (cam.connected && !cam.devEventsSeen
                        ? "Mic button presses would appear on the card above, but this camera has not "
                          + "sent a single device event so far — the SDK documents that push for the "

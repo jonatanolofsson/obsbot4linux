@@ -882,6 +882,49 @@ void CameraController::micClearPairing(int tx) {
 // round trip (cameraTXGetAudioMuteR plus a fresh DevTWSInfo), so the readback
 // lands well inside the time a user could notice — unlike the source/pattern
 // pickers, whose only readback is the 2–3 s status push.
+bool CameraController::capMicNoiseReduce() const {
+    return m_capMicButton && CameraWorker::micNsSupported();
+}
+
+// Summaries over the ONLINE mics only. Disagreement between two mics (possible
+// if one was paired while the setting differed) reads as "on" if any is on, so
+// a toggle press always moves toward a state both will share.
+int CameraController::micNoiseSuppression() const {
+    int seen = -1;
+    for (const MicTx &t : m_micTx) {
+        if (!t.online || t.ns < 0) continue;
+        seen = (seen == 1 || t.ns == 1) ? 1 : 0;
+    }
+    return seen;
+}
+
+int CameraController::micNoiseLevel() const {
+    for (const MicTx &t : m_micTx)
+        if (t.online && t.nsLevel >= 1 && t.nsLevel <= 3) return t.nsLevel;
+    return -1;
+}
+
+void CameraController::setMicNoiseSuppression(bool on) {
+    if (!connected() || !capMicNoiseReduce()) {
+        emit logLine("warn", QStringLiteral("mic noise suppression: this build/camera cannot switch it"));
+        return;
+    }
+    const int lv = micNoiseLevel() > 0 ? micNoiseLevel() : 2;   // DevTWSNSLevelMid
+    QMetaObject::invokeMethod(m_worker, "cmdSetMicNoiseSuppression", Qt::QueuedConnection,
+                              Q_ARG(bool, on), Q_ARG(int, lv));
+}
+
+void CameraController::setMicNoiseLevel(int level) {
+    if (!connected() || !capMicNoiseReduce()) {
+        emit logLine("warn", QStringLiteral("mic noise suppression: this build/camera cannot switch it"));
+        return;
+    }
+    // A level change must not switch suppression ON behind the user's back.
+    QMetaObject::invokeMethod(m_worker, "cmdSetMicNoiseSuppression", Qt::QueuedConnection,
+                              Q_ARG(bool, micNoiseSuppression() == 1),
+                              Q_ARG(int, level < 1 ? 1 : (level > 3 ? 3 : level)));
+}
+
 void CameraController::setMicMute(int tx, bool muted) {
     if (tx != 1 && tx != 2) return;
     if (!connected() || !capMicGain()) {

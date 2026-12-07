@@ -161,10 +161,14 @@ class CameraController : public QObject {
     // camera answers cameraGetTWSInfoR. Without it the mic cards still SHOW mute
     // and gain — cameraGetTWSInfoR reports both — they just cannot be changed.
     Q_PROPERTY(bool capMicGain READ capMicGain NOTIFY micChanged)
-    // Per-mic NOISE REDUCTION is report-only, everywhere and always: libdev
-    // exports no per-mic setter. Exposed so the page can say so in one place
-    // instead of hard-coding the claim in QML.
-    Q_PROPERTY(bool capMicNoiseReduce READ capMicNoiseReduce CONSTANT)
+    // The mics' own NOISE SUPPRESSION can be switched — for BOTH mics at once:
+    // the SDK call (cameraSetTWSFuncR, DevTWSFuncNS) takes no slot. True when
+    // this build resolved that symbol AND the camera answers cameraGetTWSInfoR.
+    // micNoiseSuppression / micNoiseLevel summarise the ONLINE mics' readback
+    // (-1 unknown; level is a DevTWSNSLevel, 1 low / 2 mid / 3 high).
+    Q_PROPERTY(bool capMicNoiseReduce READ capMicNoiseReduce NOTIFY micChanged)
+    Q_PROPERTY(int micNoiseSuppression READ micNoiseSuppression NOTIFY micChanged)
+    Q_PROPERTY(int micNoiseLevel READ micNoiseLevel NOTIFY micChanged)
 
     // ----- the camera's own microphone (the Tiny 3's mic array) -----
     // Every value is -1 while unknown — including when the camera does not
@@ -277,7 +281,9 @@ public:
     QString micButtonActionName() const;
     bool capMicButton() const { return m_capMicButton; }
     bool capMicGain() const { return m_capMicGain && m_capMicButton; }
-    bool capMicNoiseReduce() const { return false; }   // no exported per-mic NR setter
+    bool capMicNoiseReduce() const;
+    int micNoiseSuppression() const;
+    int micNoiseLevel() const;
 
     // Same optimistic-while-in-flight idiom as micButtonAction: source and mode
     // are only confirmed by the next status push (2–3 s, or the next duty window
@@ -364,6 +370,10 @@ public slots:
     // the device's own units.
     void setMicMute(int tx, bool muted);
     void nudgeMicGain(int tx, int delta);
+    // The mics' own noise suppression, both mics (see capMicNoiseReduce). Each
+    // half keeps the other half's current value, like setAudioNoiseReduce.
+    void setMicNoiseSuppression(bool on);
+    void setMicNoiseLevel(int level);   // 1–3
     // Assign the multi-function button. Persists always, and pushes to the
     // device when the runtime probe says it will listen.
     void setMicButtonAction(int idx);
@@ -527,8 +537,8 @@ private:
     // first written against do not exist in the official header).
     // gain is SIGNED and in the device's own undocumented units, so it needs a
     // separate gainKnown flag — unlike battery, -1 is a perfectly legal gain and
-    // cannot double as "unknown". ns/nsLevel are report-only (no exported per-mic
-    // setter). tip is the last device-event cue for this slot, blanked again by
+    // cannot double as "unknown". ns/nsLevel are per-mic READBACK; the setter
+    // is system-wide (setMicNoiseSuppression). tip is the last device-event cue for this slot, blanked again by
     // m_micTipTimer; it stays empty forever on a camera that never pushes events.
     struct MicTx {
         bool online = false;

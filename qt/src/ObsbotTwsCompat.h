@@ -35,6 +35,8 @@
 //       _ZN6Device21cameraTXSetAudioGainRENS_9DevTXTypeEi
 //   Device::cameraTXGetAudioGainR(Device::DevTXType, int&)
 //       _ZN6Device21cameraTXGetAudioGainRENS_9DevTXTypeERi
+//   Device::cameraSetTWSFuncR(Device::DevTWSFuncType, bool, short)
+//       _ZN6Device17cameraSetTWSFuncRENS_14DevTWSFuncTypeEbs
 //
 // …and, for the camera's OWN microphone (the Tiny 3's mic array), a second
 // family in exactly the same situation — exported, undeclared:
@@ -169,10 +171,9 @@ int32_t obsbot_cameraTXClearPairedInfo(Device *self, Device::DevTXType tx)
 /// reads the value straight back with cameraTXGetAudioGainR and logs it when the
 /// camera lands somewhere other than where it was asked to.
 ///
-/// There is deliberately no per-mic NOISE-REDUCTION setter here: libdev exports
-/// none. (cameraSetTWSFuncR(DevTWSFuncType, bool, short) can switch the TWS
-/// denoise FUNCTION, but it takes no DevTXType — it is not per-mic — so the
-/// per-mic ns/ns_level fields of DevTWSInfo are read-only for this app.)
+/// There is no PER-MIC noise-suppression setter: libdev exports none. The mics'
+/// noise suppression is switched for the whole wireless system instead — see
+/// obsbot_cameraSetTWSFuncR below.
 int32_t obsbot_cameraTXSetAudioMuteR(Device *self, Device::DevTXType tx, bool muted)
     __asm__("_ZN6Device21cameraTXSetAudioMuteRENS_9DevTXTypeEb") __attribute__((weak));
 int32_t obsbot_cameraTXGetAudioMuteR(Device *self, Device::DevTXType tx, bool *muted)
@@ -252,6 +253,15 @@ int32_t obsbot_cameraGetSelectedAudioSourceR(Device *self, unsigned char *source
     __asm__("_ZN6Device29cameraGetSelectedAudioSourceRERh") __attribute__((weak));
 
 } // extern "C"
+
+/// Device::cameraSetTWSFuncR(DevTWSFuncType, bool, short) — switch one function
+/// of the wireless-mic system. Used for DevTWSFuncNS only: the Vox SE's OWN noise
+/// suppression, on/off plus a DevTWSNSLevel (1 low, 2 mid, 3 high). It takes no
+/// DevTXType, so it is ONE setting for both mics. Exported by libdev (both the
+/// January and May builds), declared nowhere. Hardware (Tiny 3 + Vox SE): rc=0,
+/// and DevTWSInfo.mic_info.micN_ns follows within the 3 s confirm window.
+int32_t obsbot_cameraSetTWSFuncR(Device *self, Device::DevTWSFuncType func, bool enable, short value)
+    __asm__("_ZN6Device17cameraSetTWSFuncRENS_14DevTWSFuncTypeEbs") __attribute__((weak));
 
 #endif // OBSBOT_TWS_COMPAT
 
@@ -580,6 +590,27 @@ inline int32_t getSelectedAudioSource(Device *dev, unsigned char &source) {
 #else
     (void)dev;
     (void)source;
+    return RM_RET_ERR;
+#endif
+}
+
+/// The mics' own noise suppression (both mics — see obsbot_cameraSetTWSFuncR).
+inline bool micNsLinked() {
+#if OBSBOT_TWS_COMPAT
+    return obsbot_cameraSetTWSFuncR != nullptr;
+#else
+    return false;
+#endif
+}
+
+inline int32_t setMicNoiseSuppression(Device *dev, bool enabled, int level) {
+#if OBSBOT_TWS_COMPAT
+    if (!dev || obsbot_cameraSetTWSFuncR == nullptr) return RM_RET_ERR;
+    return obsbot_cameraSetTWSFuncR(dev, Device::DevTWSFuncNS, enabled, static_cast<short>(level));
+#else
+    (void)dev;
+    (void)enabled;
+    (void)level;
     return RM_RET_ERR;
 #endif
 }

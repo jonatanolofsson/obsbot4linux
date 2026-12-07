@@ -106,6 +106,14 @@ public slots:
     // app will ever learn the real bounds.
     void cmdSetTxMute(int tx, bool muted);
     void cmdSetTxGain(int tx, int gain);
+    // The mics' OWN noise suppression (Vox SE), for BOTH mics at once — the SDK
+    // call takes no slot. level is a DevTWSNSLevel: 1 low, 2 mid, 3 high.
+    void cmdSetMicNoiseSuppression(bool on, int level);
+public:
+    // Build-level probe for the call above (the symbol resolved in libdev), so
+    // the controller can gate the control without including the SDK.
+    static bool micNsSupported();
+public slots:
     // Audio-source auto-select attributes (Device::cameraGetAudioSelectR),
     // emitted as micAudioSelect. Two jobs: has_pair_record == 0 is the "no mic
     // has ever been paired to this camera" diagnostic, and is_auto is the
@@ -280,6 +288,10 @@ private:
     // device agrees) and stops on a match or when the budget expires.
     void startKeyConfirm(int target);
     void onKeyConfirmTick();
+    // Same idea for mic noise suppression: poll DevTWSInfo until an online mic
+    // reports the requested on/off, or the budget runs out.
+    void startNsConfirm(bool on);
+    void onNsConfirmTick();
     // Gesture-friendly mode: open a one-push status window NOW (closed again by
     // onSdkStatus). Called after state-changing commands (wake/sleep/AI/preset)
     // so their effects reach the UI immediately instead of at the next duty
@@ -322,6 +334,13 @@ private:
     int m_lastUnknownNrLevel = -1;   // log an unmapped NR strength once, not per read
     int m_keyConfirmTarget = -1;
     int m_keyConfirmTicksLeft = 0;
+    QTimer *m_nsConfirmTimer = nullptr;
+    int m_nsConfirmTarget = -1;      // 0/1
+    int m_nsConfirmTicksLeft = 0;
+    // micN_ns from the last DevTWSInfo readTwsInfo() got (-1 = read failed), so
+    // a confirm poll does not need a second read of its own (control traffic
+    // suppresses gesture recognition).
+    int m_lastTwsNs[2] = {-1, -1};
     // Runtime capability: the connected camera answered cameraGetTWSInfoR.
     // m_twsProbed makes the FIRST verdict always log, including a negative one.
     bool m_twsSupported = false;

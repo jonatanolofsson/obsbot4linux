@@ -1069,6 +1069,7 @@ int CameraWorker::readTwsInfo() {
     }
     if (!ok) {
         emit twsInfo(false, -1, -1, false, false, -1, false, false);
+        m_lastTwsNs[0] = m_lastTwsNs[1] = -1;
         emit twsMicAudio(false, kTxGainUnknown, -1, -1, kTxGainUnknown, -1, -1);
         return -1;
     }
@@ -1079,6 +1080,8 @@ int CameraWorker::readTwsInfo() {
     // The gain and ns_level bytes are passed through EXACTLY as the device
     // reported them (both are int8_t): no rescaling, no "helpful" clamp to a
     // range nobody has verified.
+    m_lastTwsNs[0] = info.mic_info.mic1_ns ? 1 : 0;
+    m_lastTwsNs[1] = info.mic_info.mic2_ns ? 1 : 0;
     emit twsMicAudio(ObsbotTws::txAudioLinked(),
                      static_cast<int>(info.mic1_gain), info.mic_info.mic1_ns != 0 ? 1 : 0,
                      static_cast<int>(info.mic1_ns_level),
@@ -1176,6 +1179,60 @@ void CameraWorker::cmdSetMicButtonAction(int idx) {
     // single read here is a coin flip that almost always lands wrong.
     if (ok) startKeyConfirm(idx);
     else    cmdReadTwsInfo();
+}
+
+// The mics' own noise suppression. One call for the whole wireless system
+// (cameraSetTWSFuncR takes no DevTXType), so it switches BOTH mics. HARDWARE
+// (Tiny 3 + Vox SE): rc=0 and DevTWSInfo.mic_info.micN_ns follows within ~3 s,
+// so the readback is polled rather than read once — same reason as the button.
+void CameraWorker::cmdSetMicNoiseSuppression(bool on, int level) {
+    const QString a = QStringLiteral("mic noise suppression");
+    if (!requireDevice(a)) return;
+    const int lv = level < Device::DevTWSNSLevelLow ? Device::DevTWSNSLevelLow
+                 : (level > Device::DevTWSNSLevelHigh ? Device::DevTWSNSLevelHigh : level);
+    emit logLine("cmd", QStringLiteral("→ mic noise suppression %1 (level %2, both mics)")
+                            .arg(on ? "on" : "off").arg(lv));
+    const int rc = ObsbotTws::setMicNoiseSuppression(m_dev.get(), on, lv);
+    const bool ok = (rc == RM_RET_OK);
+    emit commandResult(a, ok, rc, on ? QStringLiteral("on, level %1").arg(lv) : QStringLiteral("off"));
+    emit logLine(ok ? "ok" : "warn", QStringLiteral("mic noise suppression %1 level %2  rc=%3")
+                                         .arg(on ? "on" : "off").arg(lv).arg(rc));
+    if (ok) startNsConfirm(on);
+    else    cmdReadTwsInfo();
+}
+
+bool CameraWorker::micNsSupported() { return ObsbotTws::micNsLinked(); }
+
+void CameraWorker::startNsConfirm(bool on) {
+    m_nsConfirmTarget = on ? 1 : 0;
+    m_nsConfirmTicksLeft = kKeyConfirmBudgetMs / kKeyConfirmIntervalMs;
+    if (!m_nsConfirmTimer) {
+        m_nsConfirmTimer = new QTimer(this);
+        m_nsConfirmTimer->setInterval(kKeyConfirmIntervalMs);
+        connect(m_nsConfirmTimer, &QTimer::timeout, this, &CameraWorker::onNsConfirmTick);
+    }
+    m_nsConfirmTimer->start();
+}
+
+void CameraWorker::onNsConfirmTick() {
+    if (m_shuttingDown || !m_dev) { m_nsConfirmTimer->stop(); return; }
+    readTwsInfo();   // emits the usual signals, so the cards update every tick
+    // Only ONLINE slots count: an empty slot's bytes are whatever was left
+    // there (same rule as the gain and battery fields).
+    const int online = m_dev->cameraStatus().tiny.wireless_mic.tx_state & 0x3;
+    bool any = false, agree = true;
+    for (int i = 0; i < 2; ++i) {
+        if (!(online & (1 << i))) continue;
+        any = true;
+        agree = agree && m_lastTwsNs[i] == m_nsConfirmTarget;
+    }
+    if (any && agree) { m_nsConfirmTimer->stop(); return; }
+    if (--m_nsConfirmTicksLeft <= 0) {
+        m_nsConfirmTimer->stop();
+        emit logLine("warn", QStringLiteral("mic noise suppression: the mics still do not report %1 "
+                                            "after %2 ms")
+                                 .arg(m_nsConfirmTarget ? "on" : "off").arg(kKeyConfirmBudgetMs));
+    }
 }
 
 // Poll cameraGetTWSInfoR until the camera reports `target`, or the budget runs
